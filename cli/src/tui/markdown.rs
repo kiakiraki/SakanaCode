@@ -20,6 +20,7 @@ mod table;
 mod wrap;
 
 pub(in crate::tui) use fence::tail_source;
+pub(in crate::tui) use inline::find_urls;
 #[cfg(test)]
 pub(in crate::tui) use stream::stream_commit_boundary;
 pub(in crate::tui) use stream::{visible_live, BoundaryScanner};
@@ -35,6 +36,23 @@ pub(super) fn split_link<'a>(span: &'a Span<'_>) -> (&'a str, Option<&'a str>) {
         .filter(|_| span.style.add_modifier.contains(Modifier::UNDERLINED))
         .and_then(|text| text.split_once('\n'))
         .map_or((text, None), |(url, label)| (label, Some(url)))
+}
+
+/// Lines with every encoded link replaced by its label, for surfaces that
+/// paint through ratatui cells and cannot carry OSC 8 (the live tail, the
+/// alternate screen): the encoded `\n{url}\n` prefix must never be shown.
+pub(in crate::tui) fn strip_links(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|mut line| {
+            for span in &mut line.spans {
+                if let (label, Some(_)) = split_link(span) {
+                    *span = Span::styled(label.to_string(), span.style);
+                }
+            }
+            line
+        })
+        .collect()
 }
 
 fn line_width(line: &Line<'_>) -> usize {

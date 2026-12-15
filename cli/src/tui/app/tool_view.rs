@@ -19,6 +19,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
+use super::super::markdown;
 use super::super::toolcard::{clip_text, Detail};
 use super::super::{theme, ui, working};
 use super::op::Operation;
@@ -336,7 +337,8 @@ impl App {
                 dim,
             ))],
         };
-        Paragraph::new(shown).render(chunks[3], buf);
+        // Cells carry no OSC 8 here: links show as their labels.
+        Paragraph::new(markdown::strip_links(shown)).render(chunks[3], buf);
 
         // The chat's working line is under this screen, so the view says it.
         let elapsed = self

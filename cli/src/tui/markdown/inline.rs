@@ -378,6 +378,26 @@ fn destination_end(chars: &[char], start: usize) -> Option<usize> {
     None
 }
 
+/// Byte ranges of the bare `http(s)://` URLs in `s`, trailing sentence
+/// punctuation excluded (same rules as inline Markdown autolinks).
+pub(in crate::tui) fn find_urls(s: &str) -> Vec<std::ops::Range<usize>> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut offsets: Vec<usize> = s.char_indices().map(|(at, _)| at).collect();
+    offsets.push(s.len());
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match bare_url(&chars, i, false, false, false) {
+            Some(url) => {
+                found.push(offsets[i]..offsets[i + url.len()]);
+                i += url.len();
+            }
+            None => i += 1,
+        }
+    }
+    found
+}
+
 fn bare_url(
     chars: &[char],
     start: usize,

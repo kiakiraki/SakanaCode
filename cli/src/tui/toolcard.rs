@@ -323,9 +323,18 @@ pub fn render(view: CardView) -> Vec<Line<'static>> {
         let pieces = if open {
             markdown::wrap_words(&text, width.saturating_sub(2 + gutter_w))
         } else {
-            vec![text]
+            vec![text.clone()]
         };
-        for (n, piece) in pieces.into_iter().enumerate() {
+        // Plain output makes its URLs clickable; a diff keeps its gutters.
+        let linked = if is_diff {
+            pieces
+                .iter()
+                .map(|p| vec![Span::styled(p.clone(), style)])
+                .collect()
+        } else {
+            link_pieces(&text, &pieces, style)
+        };
+        for (n, spans) in linked.into_iter().enumerate() {
             let mut row: Vec<Span<'static>> = Vec::new();
             if let Some(g) = gutter {
                 let lead = if n == 0 {
@@ -335,7 +344,7 @@ pub fn render(view: CardView) -> Vec<Line<'static>> {
                 };
                 row.push(Span::styled(lead, dim));
             }
-            row.push(Span::styled(piece, style));
+            row.extend(spans);
             rows.push(row);
         }
     }
@@ -369,6 +378,59 @@ pub fn render(view: CardView) -> Vec<Line<'static>> {
         let mut full = vec![Span::styled(format!("{} ", glyph::V), dim)];
         full.extend(row);
         out.push(clip_row(full, width));
+    }
+    out
+}
+
+/// Spans for each wrapped `piece` of `text`, with every http(s) URL carried
+/// as an encoded link (see `markdown::split_link`) whose href is the WHOLE
+/// URL, even where a piece holds only part of it. Pieces are matched back to
+/// `text` by content (wrapping drops at most one space at a break); if that
+/// ever fails the row simply goes unlinked.
+fn link_pieces(text: &str, pieces: &[String], style: Style) -> Vec<Vec<Span<'static>>> {
+    let plain = || {
+        pieces
+            .iter()
+            .map(|p| vec![Span::styled(p.clone(), style)])
+            .collect::<Vec<_>>()
+    };
+    let urls = markdown::find_urls(text);
+    if urls.is_empty() {
+        return plain();
+    }
+    let mut out = Vec::with_capacity(pieces.len());
+    let mut pos = 0;
+    for piece in pieces {
+        let rest = &text[pos..];
+        let start = if rest.starts_with(piece.as_str()) {
+            pos
+        } else if rest
+            .strip_prefix(' ')
+            .is_some_and(|r| r.starts_with(piece.as_str()))
+        {
+            pos + 1
+        } else {
+            return plain();
+        };
+        let end = start + piece.len();
+        pos = end;
+        let mut spans = Vec::new();
+        let mut at = start;
+        for url in urls.iter().filter(|u| u.start < end && u.end > start) {
+            let (s, e) = (url.start.max(start), url.end.min(end));
+            if s > at {
+                spans.push(Span::styled(text[at..s].to_string(), style));
+            }
+            spans.push(Span::styled(
+                format!("\n{}\n{}", &text[url.clone()], &text[s..e]),
+                style.add_modifier(Modifier::UNDERLINED),
+            ));
+            at = e;
+        }
+        if at < end || spans.is_empty() {
+            spans.push(Span::styled(text[at..end].to_string(), style));
+        }
+        out.push(spans);
     }
     out
 }
@@ -524,9 +586,11 @@ pub(in crate::tui) fn clip_row(content: Vec<Span<'static>>, width: usize) -> Lin
             break;
         }
         let avail = width - used;
+        // A link clips its label; the href stays whole.
+        let (label, href) = markdown::split_link(&sp);
         let mut text = String::new();
         let mut text_w = 0usize;
-        for ch in sp.content.chars() {
+        for ch in label.chars() {
             let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
             if text_w + cw > avail {
                 break;
@@ -536,6 +600,9 @@ pub(in crate::tui) fn clip_row(content: Vec<Span<'static>>, width: usize) -> Lin
         }
         used += text_w;
         if !text.is_empty() {
+            if let Some(href) = href {
+                text = format!("\n{href}\n{text}");
+            }
             out.push(Span::styled(text, sp.style));
         }
     }
@@ -553,7 +620,10 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     fn plain(line: &Line) -> String {
-        line.spans.iter().map(|s| s.content.as_ref()).collect()
+        line.spans
+            .iter()
+            .map(|s| markdown::split_link(s).0)
+            .collect()
     }
 
     fn flat(lines: &[Line]) -> String {
@@ -1274,5 +1344,97 @@ mod tests {
         let row = edit(Detail::Row);
         assert!(row.contains("old_string not found"), "{row}");
         assert!(!row.contains("+new"), "{row}");
+    }
+
+    const URL: &str = "https://example.com/device?user_code=ABCD-EFGH-1234";
+
+    fn link_of<'a>(line: &'a Line<'_>) -> Vec<&'a str> {
+        line.spans
+            .iter()
+            .filter_map(|s| markdown::split_link(s).1)
+            .collect()
+    }
+
+    #[test]
+    fn a_clipped_url_keeps_its_whole_href() {
+        let out = format!("Open this URL: {URL}.");
+        let lines = render(ok_card("aws sso login", Some(&out), 30));
+        let row = &lines[1];
+        assert_eq!(plain(row), "│ Open this URL: https://examp");
+        assert!(display_width_of(row) <= 30);
+        assert_eq!(link_of(row), vec![URL]);
+    }
+
+    #[test]
+    fn trailing_punctuation_stays_out_of_the_link() {
+        let out = format!("see {URL}, then go");
+        let lines = render(ok_card("x", Some(&out), 80));
+        let row = &lines[1];
+        assert_eq!(link_of(row), vec![URL]);
+        let linked: String = row
+            .spans
+            .iter()
+            .filter(|s| markdown::split_link(s).1.is_some())
+            .map(|s| markdown::split_link(s).0)
+            .collect();
+        assert_eq!(linked, URL);
+        assert_eq!(plain(row), format!("│ see {URL}, then go"));
+    }
+
+    #[test]
+    fn a_wrapped_url_links_every_piece_to_the_whole_url() {
+        let out = format!("go: {URL}");
+        let mut view = ok_card("x", Some(&out), 24);
+        view.detail = Detail::Open;
+        let lines = render(view);
+        let rows: Vec<&Line> = lines
+            .iter()
+            .filter(|l| plain(l).starts_with("│ "))
+            .collect();
+        assert!(rows.len() >= 3, "{}", flat(&lines));
+        let mut joined = String::new();
+        for row in &rows {
+            assert!(display_width_of(row) <= 24);
+            let pieces: Vec<&str> = row
+                .spans
+                .iter()
+                .filter(|s| markdown::split_link(s).1.is_some())
+                .map(|s| markdown::split_link(s).0)
+                .collect();
+            if !pieces.is_empty() {
+                assert_eq!(link_of(row), vec![URL; pieces.len()]);
+            }
+            joined.extend(pieces);
+        }
+        assert_eq!(joined, URL);
+        assert!(plain(rows[0]).starts_with("│ go:"));
+    }
+
+    #[test]
+    fn a_diff_gets_no_links() {
+        let mut view = ok_card("edit", Some("ok"), 80);
+        view.diff = Some("@@ -1 +1 @@\n+see https://example.com/x");
+        let lines = render(view);
+        assert!(lines.iter().all(|l| link_of(l).is_empty()));
+    }
+
+    // The live tail and the alternate screen paint cells: a link there must
+    // show its label only, never the encoded `\n{url}\n` prefix.
+    #[test]
+    fn painted_cells_show_only_the_label() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::{Paragraph, Widget};
+
+        let out = format!("Open: {URL}");
+        let lines = render(ok_card("x", Some(&out), 80));
+        assert!(!link_of(&lines[1]).is_empty());
+        let area = Rect::new(0, 0, 80, 2);
+        let mut buf = Buffer::empty(area);
+        Paragraph::new(markdown::strip_links(lines)).render(area, &mut buf);
+        let row: String = (0..80)
+            .map(|x| buf.cell((x, 1)).unwrap().symbol().to_string())
+            .collect();
+        assert_eq!(row.trim_end(), format!("│ Open: {URL}"));
     }
 }
