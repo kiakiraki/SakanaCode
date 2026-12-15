@@ -232,4 +232,42 @@ mod tests {
             assert!(raw.contains(label), "{raw:?}");
         }
     }
+
+    #[test]
+    fn tool_card_urls_become_osc8_links_with_the_full_href() {
+        use crate::tui::toolcard::{render, CardStatus, CardView, Detail};
+
+        let url = "https://example.com/device?user_code=ABCD-EFGH-1234";
+        let out = format!("Open this URL: {url}");
+        let card = |width, detail| {
+            render(CardView {
+                tool: "bash",
+                input: "aws sso login",
+                input_is_path: false,
+                result: Some(&out),
+                diff: None,
+                status: CardStatus::Ok,
+                duration: None,
+                width,
+                detail,
+            })
+        };
+        let open_seq = format!("\x1b]8;;{url}\x1b\\");
+        // Collapsed: the visible text is clipped, the href is not.
+        let rows = card(30, Detail::Row);
+        let s = line_to_ansi(&rows[1], 30);
+        assert!(s.contains(&open_seq), "{s:?}");
+        assert!(s.contains("https://examp\x1b]8;;\x1b\\"), "{s:?}");
+        // Open: every wrapped piece of the URL opens the same link.
+        let rows = card(24, Detail::Open);
+        let linked: Vec<String> = rows
+            .iter()
+            .map(|r| line_to_ansi(r, 24))
+            .filter(|s| s.contains(&open_seq))
+            .collect();
+        assert!(linked.len() >= 3, "{linked:?}");
+        for s in &linked {
+            assert!(s.contains("│ "), "{s:?}");
+        }
+    }
 }

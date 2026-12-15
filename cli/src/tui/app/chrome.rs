@@ -13,7 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as WidgetBlock, Borders, Paragraph, Widget};
 
-use super::super::{theme, ui};
+use super::super::{markdown, theme, ui};
 use super::modes::mode_status;
 use super::slash;
 use super::App;
@@ -62,7 +62,8 @@ impl App {
         let area = buf.area;
         self.last_width = area.width;
 
-        let live = self.live_lines_capped(area.width, Self::LIVE_TEXT_ROWS);
+        // The tail paints cells (no OSC 8): links show as their labels.
+        let live = markdown::strip_links(self.live_lines_capped(area.width, Self::LIVE_TEXT_ROWS));
         // The modal stands in for the palette, the composer and the status
         // line; with no composer on screen there is no cursor to place.
         if let Some(modal) = &self.modal {
